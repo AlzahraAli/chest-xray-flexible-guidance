@@ -1,0 +1,538 @@
+\documentclass[conference]{IEEEtran}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{cite}
+\usepackage{amsmath,amssymb}
+\usepackage{array,tabularx,booktabs}
+\usepackage[hidelinks]{hyperref}
+\usepackage{graphicx}
+\graphicspath{{figures/}}
+
+\begin{document}
+\onecolumn
+\thispagestyle{empty}
+\begin{center}
+\vspace*{0.5in}
+{\Large King Faisal University\par}
+\vspace{0.1in}
+{\large Department of Computer Science\par}
+\vspace{0.75in}
+{\LARGE\bfseries Chest X-Ray Classification with Flexible Region Guidance\par}
+\vspace{0.35in}
+{\large CS421: Selected Topics in Computer Science\par}
+\vspace{0.1in}
+{\large Phase II: Implementation and Experimental Evaluation\par}
+\vspace{0.15in}
+Project Track: Track 1, Research Track\par
+\vspace{0.65in}
+\begin{tabular}{cc}
+\textbf{Helh Bader Alhussain} & \textbf{Alzahra Ali Alabdullah} \\
+Student ID: 222408678 & Student ID: 222409574 \\
+\href{mailto:222408678@student.kfu.edu.sa}{222408678@student.kfu.edu.sa} &
+\href{mailto:222409574@student.kfu.edu.sa}{222409574@student.kfu.edu.sa}
+\end{tabular}
+\vspace{0.5in}
+
+Group 5 \qquad Section 63\par
+\vspace{0.12in}
+Instructor: Dr. Hala Hamdoun\par
+\vspace{0.12in}
+Submission Date: November 28, 2026\par
+\vspace{0.45in}
+\textbf{GitHub Repository}\par
+\vspace{0.1in}
+\url{https://github.com/AlzahraAli/chest-xray-flexible-guidance}\par
+\vfill
+Alahsa, Saudi Arabia\par
+\end{center}
+\clearpage
+\twocolumn
+\setcounter{page}{1}
+
+\begin{abstract}
+Spatial supervision guides chest X-ray classifiers toward annotated abnormalities, yet bounding boxes only mark approximate locations rather than exact boundaries. We implement and evaluate a distance-weighted spatial penalty for a pretrained DenseNet-121 classifier that assigns lower cost near a box boundary than farther away. On a patient-disjoint RSNA Pneumonia Detection Challenge split (26,684 images, 11,452 patients), we compare this objective against classification-only, binary-membership, and fixed-padding baselines across three seeds under a 5-epoch budget. Controlled perturbations (unchanged, up to 10\% translation, 20\% shrinking, and 20\% enlargement) modify training boxes only, while evaluation uses unchanged annotations and image-only inference. Compared with the classification-only baseline (AUROC 0.8717, F1 0.6138, IoU 0.1745, hit rate 0.3918), all guided methods slightly improved classification (AUROC 0.8756 to 0.8818, F1 0.6201 to 0.6384) and strongly improved localization (IoU 0.2451 to 0.2583, hit rate 0.8407 to 0.8635). However, differences among the three guided objectives were small, and no single objective consistently performed best across the tested conditions.
+\end{abstract}
+
+\begin{IEEEkeywords}
+Chest X-ray, flexible region guidance, spatial supervision, annotation uncertainty, image classification.
+\end{IEEEkeywords}
+
+\section{Introduction}
+
+\subsection{Background}
+
+Automated interpretation of chest radiographs (CXRs) commonly uses deep learning to identify abnormalities from image-level labels. A classification score alone, however, does not show which image evidence supports the prediction. Explainable artificial intelligence (XAI) methods provide visual, textual, or example-based explanations, with saliency maps forming a widely studied visual approach in medical imaging \cite{ref1}. Evaluations of these maps show that classification performance and localization quality must be examined separately \cite{ref2}, \cite{ref3}.
+
+Spatial supervision uses information such as expert boxes, masks, or gaze locations during training. Its purpose is to encourage reliance on relevant image regions. The guidance source matters: a lung mask outlines anatomy, an abnormality box encloses a suspected finding, and a gaze map records where a reader looked. These signals should not be treated as interchangeable descriptions of exact disease boundaries \cite{ref4}, \cite{ref5}, \cite{ref6}.
+
+\subsection{Motivation}
+
+While region-guided supervision can improve localization, expert annotations remain approximations. Readers may disagree about a finding or its extent, and the procedure used to combine their annotations also affects the final regions \cite{ref4}, \cite{ref7}. Several existing methods already allow for spatial flexibility \cite{ref8}, \cite{ref9}. The motivation for this project is consequently to investigate a particular form of flexibility: making the cost of activation outside an annotated box depend on its distance from that box.
+
+A small boundary displacement can exclude useful evidence just outside a training annotation. A distance-weighted penalty may tolerate that displacement more effectively than a penalty based only on whether activation lies inside or outside the box, although it could also permit irrelevant nearby evidence. Because improved classification or clinical trust cannot be assumed from the heatmap appearance alone, this study quantitatively evaluates both possibilities under controlled box perturbations.
+
+\subsection{Problem Statement and Formulation}
+
+This project investigates whether distance-weighted region guidance preserves classification performance and localization alignment when training boxes are shifted or resized. The task is binary image classification with training-time spatial guidance on chest radiographs from the RSNA Pneumonia Detection Challenge, distinguishing images with annotated pneumonia-like opacities from images without them. These annotations describe imaging findings that may indicate pneumonia in the appropriate clinical setting, rather than independently confirming a clinical diagnosis \cite{ref7}. 
+
+Formally, during training the model receives a chest radiograph image, a binary image-level label, and (for positive cases) normalized bounding-box coordinates representing opacity regions. During validation and testing, the model receives only chest radiograph pixels and outputs both a binary opacity probability and a spatial activation map, while unchanged expert boxes are reserved strictly for evaluation. Success is measured separately across classification and localization on a patient-disjoint held-out test set using area under the receiver operating characteristic curve (AUROC), F1-score, mean intersection over union (IoU), and pointing-game hit rate, together with robustness changes relative to unperturbed training boxes.
+
+\subsection{Project Objectives}
+
+The objectives of this Phase II study are to:
+
+\begin{enumerate}
+\item Construct a reproducible, patient-disjoint train, validation, and test split of the RSNA dataset using verified NIH patient identifiers so that no patient appears across splits.
+
+\item Implement and verify a distance-weighted spatial penalty alongside classification-only, binary-membership, and fixed-padding baselines for a pretrained DenseNet-121 classifier, including explicit handling of images without bounding boxes.
+
+\item Compare classification performance (AUROC and F1-score) across all four methods under matched data splits, hyperparameters, and random seeds.
+
+\item Evaluate localization alignment (mean IoU and pointing-game hit rate) and qualitative heatmap behavior under controlled training-box perturbations (unchanged, translated, shrunk, and enlarged), using unchanged held-out annotations and validation-selected thresholds.
+\end{enumerate}
+
+\section{Literature Review}
+
+\subsection{Explainability and Limitations of Saliency Maps}
+
+The review by van der Velden et al. \cite{ref1} organizes XAI approaches for deep learning-based medical image analysis and discusses criteria including validity, robustness, and usability. This distinction is useful for the present project because an explanation may look understandable without faithfully describing the model's prediction. Post-hoc visualization and guidance during training also serve different purposes. A post-hoc map describes an existing model, whereas a spatial training objective attempts to change the model itself. The proposed work concerns the latter, but still needs the evaluation cautions developed for the former.
+
+Saporta et al. \cite{ref2} benchmarked seven saliency methods for chest X-ray interpretation against expert annotations. Grad-CAM generally localized findings better than the other evaluated methods, but the methods performed worse than the human benchmark overall. Localization was especially challenging for small findings and complex shapes. Their evaluation used both intersection over union (IoU), which measures region overlap, and a hit-rate measure that checks whether the most salient point falls inside the reference region. These measures test different properties: a map can identify a relevant location without recovering the full extent of an abnormality.
+
+The study also cautions that poor overlap does not isolate a single cause. The classifier may rely on inappropriate evidence, or the explanation method may fail to represent its behavior adequately. Furthermore, experts themselves do not produce identical outlines. In this study, an increase in IoU is therefore interpreted as improved agreement with the supplied annotation under the chosen evaluation procedure, and it is not presented as sufficient evidence of faithful reasoning or clinical usefulness.
+
+Zhang et al. \cite{ref3} examined a different aspect of trustworthiness: whether saliency maps respond appropriately when model predictions change. Their prediction-saliency correlation framework evaluates sensitivity and robustness under deliberately constructed input perturbations. The tested methods could produce explanations that did not reliably track changes in model output. This supports evaluating more than the visual plausibility of a map. However, their perturbations modify image inputs; they do not directly test inaccuracies in the training boxes used by a region-guided classifier. Input-perturbation robustness and training-annotation robustness therefore remain separate evaluation questions.
+
+Wollek et al. \cite{ref10} compared attention-based transformer explanations with Grad-CAM for pneumothorax classification. Their attention-based approach improved interpretability under the evaluated criteria and helped expose dependence on chest tubes. This is a useful example of explanations revealing a shortcut rather than proving that a classifier has avoided one. It does not establish that attention-based explanations are universally reliable, nor that their results transfer directly to a DenseNet-121 model. Together, these studies motivate separate reporting of classification, localization, and failure cases. They also suggest that the explanation method should remain fixed across the experimental arms. Otherwise, an apparent localization gain could arise from changing the map-generation procedure rather than the training objective. The proposed comparison therefore keeps the backbone and activation-map definition constant while varying spatial regularization.
+
+\subsection{Localization Supervision and Human Annotations}
+
+Bigolin Lanfredi et al. introduced REFLACX \cite{ref4}, which links chest radiographs with eye-tracking data, dictated reports, and spatial annotations. The dataset includes inter-reader analyses and distinguishes abnormality ellipses from boxes describing the chest region. It provides evidence that human localization signals have different meanings and degrees of agreement. Gaze follows the reading process and may include normal structures or contextual evidence. A manually marked abnormality region is a more direct localization target, although it also reflects an annotator's judgment.
+
+In subsequent work, Bigolin Lanfredi et al. \cite{ref5} used label-specific eye-tracking supervision to improve the localization of CXR classifiers. Their reported mean IoU increased from 0.201 without localization annotations to 0.256 with eye-tracking supervision, while manual ellipse supervision reached 0.335. Classification AUC did not show a corresponding statistically significant improvement across these supervision conditions. These results support the value of spatial supervision while illustrating that better localization need not increase classification performance.
+
+The same work discusses limitations of gaze-derived supervision and its transfer across datasets. Label-specific gaze is an indirect target assembled from fixations and report timing, rather than a precise segmentation of disease. For the proposed project, this suggests measuring what a supervision source improves instead of assuming that all additional localization information has the same effect. It also argues for reporting classification and localization separately when testing flexible box guidance.
+
+Wu et al. \cite{ref8} combined dynamic lung segmentation with a gradient-based attention loss. Their clinically motivated regions are positioned relative to each patient's estimated lung extent. The paper explicitly describes these regions as coarse priors and permits attention outside them when supported by image evidence. Their framework demonstrates that spatial guidance can incorporate flexible anatomical priors without imposing exact lesion boundaries.
+
+Their design also differs from the proposal here. Wu et al. derive anatomical regions from a lung mask and clinical priors rather than using a separate abnormality box for every training image. They tested sensitivity to mild erosion and dilation of the lung masks and identified uncertainty-aware regions as a possible extension. The present proposal instead concerns the distance from individual opacity boxes and controlled changes to those boxes. These differences motivate a separate test of distance weighting around image-specific abnormality annotations.
+
+Batchuluun et al. \cite{ref6} used adversarial CAM guidance to align classifier heatmaps with lung masks during training. Their experiments on a public CXR dataset reported improved classification and reduced dependence on framing information. The masks are not required at inference. This supports the feasibility of training-time guidance without changing the deployment input, a property retained in our proposal.
+
+The authors also describe cases in which attention becomes too concentrated and misses useful evidence. Their available masks mainly outline lungs, rather than individual abnormalities, and the evaluation uses a single dataset. Consequently, better agreement with these masks should not be interpreted as proof that the model identifies the correct disease evidence. The lesson for this project is that stronger spatial concentration is not automatically preferable. The balance between avoiding distant irrelevant regions and retaining nearby evidence is therefore tested against alternative guidance rules.
+
+Rao et al. \cite{ref9} studied explanation-guided training on natural-image datasets, comparing attribution methods and localization losses. Their Energy loss rewards the fraction of positive attribution within annotated boxes. They also tested enlarged training boxes and found this loss more robust to that imprecision than the compared L1 objective. Annotation robustness is therefore already an established research question. Their box membership is binary; the proposed penalty instead varies with distance outside the box. We therefore include a matched binary-membership baseline to test whether that change helps on CXRs.
+
+\begin{table*}[!t]
+\caption{Comparison of spatial approaches relevant to flexible region guidance.}
+\label{tab:comparison}
+\centering
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\renewcommand{\arraystretch}{1.2}
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{0.14\textwidth}>{\raggedright\arraybackslash}p{0.23\textwidth}>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X@{}}
+\toprule
+Study & Training signal & Relevant finding or design & Distinction from this proposal \\
+\midrule
+Bigolin Lanfredi et al. \cite{ref5} & Image labels and label-specific gaze or manual regions & Localization can improve without a significant classification AUC gain. & Evaluates supervision sources rather than distance outside opacity boxes. \\
+Wu et al. \cite{ref8} & Image labels and segmentation-aligned anatomical priors & Soft guidance permits activation outside a region; mask perturbations were evaluated. & Regions follow lung anatomy rather than individual expert opacity boxes. \\
+Müller et al. \cite{ref11} & Image-level labels & Learns proposals using differentiable soft ROI pooling. & Does not require expert training boxes or penalize their boundary violations. \\
+Batchuluun et al. \cite{ref6} & Image labels and lung masks & Adversarial CAM guidance reduces framing dependence; overly narrow attention remains a limitation. & Lung masks do not delineate each abnormality. \\
+Rao et al. \cite{ref9} & Image labels and object boxes & Energy-based guidance tolerates enlarged boxes. & Binary membership, natural-image tasks. \\
+\bottomrule
+\end{tabularx}
+\end{table*}
+
+\subsection{Annotation Quality and Weak Supervision}
+
+The RSNA dataset description by Shih et al. \cite{ref7} documents a multi-reader annotation and adjudication process. It notes that intersecting readers' boxes made final test boxes smaller than training boxes. This gives a concrete reason to examine annotation geometry, while not proving that any particular classifier is harmed by it. Artificial shifts and resizing in our experiments serve as controlled stress tests rather than claimed measurements of the actual distribution of radiologists' errors.
+
+Müller et al. \cite{ref11} approach localization without expert training boxes. Their weakly supervised ROI proposal network learns candidate regions from image-level labels and uses differentiable, Gaussian-based soft ROI pooling. Thus, it is not an example of a method forcing predictions to match rigid human box boundaries. Its relevance is that localization can be learned with a different annotation budget and a soft spatial representation. This differs from regularizing classifier activations using expert opacity boxes.
+
+The distinction between these approaches affects comparison. A method using only image labels, a method using full lung masks, and a method using lesion boxes do not receive equivalent supervision. Published scores also come from different datasets and tasks. Table~\ref{tab:comparison} therefore compares supervision and scope rather than ranking numerical results across papers. Our experimental comparison uses one backbone, one dataset split, and matched preprocessing to isolate the guidance rule.
+
+\subsection{Identified Research Gap}
+
+The reviewed literature supports spatial supervision, documents limitations of saliency evaluation, and already contains soft guidance and annotation-robustness experiments. Building on those results, the question pursued here is whether a distance-weighted penalty around per-image opacity boxes changes the trade-off between classification performance and localization when those training boxes are imperfect.
+
+This proposal separates nearby boundary disagreement from activation farther away. The first may reflect an imprecise annotation, while the second may reflect unrelated evidence; neither interpretation is guaranteed for an individual image. A binary penalty assigns the same spatial cost to both positions. Fixed box padding allows a margin but retains an abrupt boundary. The proposed continuous weighting makes the cost change gradually with distance, providing a specific mechanism for comparison.
+
+The reviewed studies do not establish the performance of this formulation on this RSNA pneumonia-opacity task under matched shifts and resizing of training boxes. That bounded question motivates the project. The contribution is scoped to the formulation and controlled comparison described below. Establishing broader methodological novelty would require extending this review beyond the selected CXR and explanation-guidance studies.
+
+\section{Proposed Method}
+
+\subsection{Flexible Region Guidance Framework}
+We implement a flexible region guidance framework on an ImageNet-pretrained DenseNet-121 classifier \cite{ref13}. During training, the model receives chest radiograph images, binary image-level labels, and available bounding boxes indicating pneumonia-like opacities. During validation and testing, the model operates on image pixels alone. The core methodological contribution is a continuous, distance-weighted spatial regularization objective rather than a new backbone architecture.
+
+\subsubsection{Activation distribution}
+For $320 \times 320$ inputs, the final convolutional layer of DenseNet-121 produces a $10 \times 10$ spatial feature grid $\Omega$, followed by global average pooling and a single linear classification head. Let $A_k(p)$ denote channel $k$ at spatial grid location $p \in \Omega$, and let $w_k$ be the corresponding positive-class head weight. The spatial score $S(p)$ and normalized activation distribution $a(p)$ are defined as
+\begin{equation}
+\begin{aligned}
+S(p) &= \sum_{k} w_k A_k(p), \\
+a(p) &= \frac{\exp(S(p)/\tau)}{\sum_{q \in \Omega} \exp(S(q)/\tau)}.
+\end{aligned}
+\end{equation}
+In all experiments, the temperature is fixed at $\tau = 1.0$. Applying the softmax over $\Omega$ ensures that $a(p)$ is nonnegative and sums to one, avoiding undefined normalization for all-zero maps. This distribution is used as a class-specific spatial signal for training regularization and evaluation, rather than as proof of clinically faithful reasoning. The exact same activation-map construction is used across all four comparison arms.
+
+\subsubsection{Distance-weighted spatial penalty}
+Bounding-box coordinates and feature-grid cell centers are represented in normalized $[0, 1]$ image coordinates. Let $B$ denote the union of all annotated opacity boxes for an image, and let $d(p, B)$ denote the Euclidean distance from grid cell center $p$ to the nearest point in $B$, with $d(p, B) = 0$ whenever $p \in B$. For a positive margin parameter $\rho$, the spatial cost and spatial loss are
+\begin{equation}
+\begin{aligned}
+c_{\rho}(p) &= 1 - \exp\!\left(-\left(\frac{d(p, B)}{\rho}\right)^2\right), \\
+L_{\mathrm{spatial}} &= \sum_{p \in \Omega} a(p)c_{\rho}(p).
+\end{aligned}
+\end{equation}
+This cost equals zero inside any annotated box, grows smoothly just outside the boundary, and approaches one at larger distances. All primary experiments use $\rho = 0.05$ in normalized coordinates. Taking the union $B$ accommodates radiographs with multiple annotated opacities without forcing uniform activation across every box, and requires no box adjustments at inference.
+
+The total per-image objective combines binary cross-entropy with logits ($L_{\mathrm{cls}}$) and the spatial penalty:
+\begin{equation}
+L_{\mathrm{total}} = L_{\mathrm{cls}} + \lambda \mathbf{1}[y = 1 \text{ and } B \neq \emptyset] L_{\mathrm{spatial}}.
+\end{equation}
+Negative images ($y = 0$) and images without bounding-box annotations ($B = \emptyset$) contribute only to $L_{\mathrm{cls}}$. Masking the spatial term prevents the objective from penalizing all spatial locations in negative radiographs simply because no positive box exists. Based on validation AUROC selection over $\lambda \in \{0.1, 1.0\}$ under unchanged annotations (seed 42), all three guided methods use $\lambda = 1.0$ across the primary experiments.
+
+\subsection{Hypothesis and Comparison Baselines}
+The central hypothesis is that a smoothly increasing boundary cost can better preserve useful visual evidence just outside a shifted or undersized training box than a hard boundary penalty. At the same time, softening the boundary could allow irrelevant nearby context or weaken spatial regularization. We therefore evaluate the proposed objective empirically against three matched baselines using the same backbone, split, and activation distribution.
+
+\subsubsection{Classification-only DenseNet-121 (\texttt{cls\_only})}
+This baseline is trained with $L_{\mathrm{cls}}$ alone ($\lambda = 0$). Because it does not use bounding boxes, its models are trained once per seed and reused across all four annotation conditions.
+
+\subsubsection{Binary-membership guidance (\texttt{binary})}
+This baseline penalizes all activation mass outside the box union equally using
+\begin{equation}
+L_{\mathrm{binary}} = \sum_{p \in \Omega} a(p)\mathbf{1}[p \notin B].
+\end{equation}
+This serves as an Energy-style adaptation \cite{ref9} applied to the shared softmax activation map rather than a full reproduction of the original natural-image pipeline.
+
+\subsubsection{Fixed-padding guidance (\texttt{fixed\_padding})}
+This baseline expands each training box by 10\% of its width and height on each side (clipped to $[0, 1]$) before applying $L_{\mathrm{binary}}$. It tests whether a fixed margin with a hard boundary provides a benefit comparable to continuous distance weighting. Adding 10\% of width and height on each side produces a centered 20\% box enlargement, so applying \texttt{fixed\_padding} to unchanged training boxes is geometrically equivalent to applying \texttt{binary} guidance under the enlarged-box perturbation.
+
+\section{System Design and Architecture}
+
+\subsection{Modular Pipeline Architecture}
+The system is implemented as a modular Python and PyTorch pipeline that separates dataset preparation, training-time spatial guidance, checkpoint evaluation, and result aggregation. Fig.~\ref{fig:architecture} illustrates the complete end-to-end architecture, highlighting the separation between training-time spatial supervision and image-only inference at validation and test time.
+
+\begin{figure*}[t]
+    \centering
+    \includegraphics[width=\textwidth]{system_architecture.png}
+    \caption{End-to-end system architecture showing (A) shared DenseNet-121 feature extraction and $10 \times 10$ spatial activation map construction, (B) training-only bounding-box perturbations and combined loss optimization, and (C) validation threshold selection and held-out test evaluation.}
+    \label{fig:architecture}
+\end{figure*}
+
+
+The codebase is organized into four functional layers:
+\begin{enumerate}
+    \item \textit{Data Preparation and Loading Layer:} \texttt{prepare\_data.py} consolidates repeated bounding-box rows, resolves patient identities from NIH metadata, and writes fixed patient-disjoint split manifests. \texttt{dataset.py} loads DICOM radiographs, applies deterministic resizing and ImageNet normalization, and serves matched image tensors, binary labels, and normalized bounding boxes.
+    \item \textit{Backbone, Perturbation, and Loss Layer:} \texttt{model.py} wraps an ImageNet-pretrained DenseNet-121 backbone to return both binary classification logits and $10 \times 10$ softmax activation maps $a(p)$. \texttt{perturbations.py} generates reproducible training-box transformations (unchanged, translate, shrink, and enlarge), and \texttt{losses.py} computes the combined classification and spatial guidance objectives (\texttt{cls\_only}, \texttt{binary}, \texttt{fixed\_padding}, and \texttt{distance\_weighted}).
+    \item \textit{Training and Verification Layer:} \texttt{train.py} executes the classification-only baseline runs, while \texttt{train\_guided.py} executes all spatially guided runs with cached per-image perturbed training boxes. \texttt{verify\_training.py} checks training histories and saved checkpoints across runs.
+    \item \textit{Evaluation and Reporting Layer:} \texttt{evaluate.py} and \texttt{run\_evaluation.py} select classification and localization thresholds on the validation split and compute held-out test metrics. \texttt{aggregate\_results.py}, \texttt{visualize.py}, and \texttt{generate\_heatmaps.py} aggregate multi-seed statistics, compute paired robustness deltas, export 300~DPI comparison charts, and render matched qualitative X-ray heatmap overlays.
+\end{enumerate}
+
+\subsection{End-to-End Workflow}
+The experimental workflow proceeds in six sequential stages:
+\begin{enumerate}
+    \item \textit{Patient-Disjoint Splitting:} Raw RSNA annotations and NIH metadata mappings are merged once using split seed 42 to produce fixed training, validation, and test manifests, with SHA-256 checksums recorded in \texttt{evidence/split\_hashes.csv}.
+    \item \textit{Deterministic Preprocessing:} Each DICOM image is resized to $320 \times 320$, converted to three channels, and normalized with ImageNet statistics, while bounding boxes undergo the identical coordinate scaling into $[0, 1]$.
+    \item \textit{Training-Only Box Perturbation:} For each guided experiment, training boxes are perturbed once per image using deterministic image-specific seeds and kept fixed across epochs, while validation and test boxes remain untouched.
+    \item \textit{Model Training and Checkpoint Selection:} DenseNet-121 is trained with automatic mixed precision (FP16) under a matched 5-epoch budget. The checkpoint achieving the highest validation AUROC is retained for evaluation.
+    \item \textit{Leakage-Free Evaluation:} Validation predictions are used to select the F1 classification threshold and the mean-IoU heatmap threshold. Both thresholds are frozen and applied to held-out test predictions computed from image pixels alone.
+    \item \textit{Aggregation and Visualization:} Per-run metrics across seeds 42, 43, and 44 are aggregated into mean $\pm$ standard deviation tables, paired differences relative to the unchanged box condition, grouped comparison plots, and side-by-side grayscale heatmap overlays.
+\end{enumerate}
+
+\section{Dataset Description}
+
+\subsection{Data Sources and Class Definition}
+Experiments are conducted on the labelled Stage 2 training set of the RSNA Pneumonia Detection Challenge \cite{ref7}. The dataset is obtained from the official RSNA challenge portal and Kaggle competition archive, paired with NIH ChestX-ray14 metadata (\texttt{Data\_Entry\_2017\_v2020.csv}) and the official RSNA-to-NIH image mapping (\path{pneumonia-challenge-dataset-mappings_2018.json}). The radiographs and annotations are available through the
+\href{https://www.kaggle.com/c/rsna-pneumonia-detection-challenge/data}{Kaggle competition archive} \cite{ref12}.
+The image mapping is provided on the
+\href{https://www.rsna.org/artificial-intelligence/ai-image-challenge/rsna-pneumonia-detection-challenge-2018}{official RSNA challenge page},
+and the patient metadata is available from the
+\href{https://nihcc.app.box.com/v/ChestXray-NIHCC}{NIH Clinical Center repository}. The NIH Clinical Center is acknowledged as the original provider of the chest radiographs \cite{ref15}. Raw medical images are not redistributed in the project repository; users must obtain the files directly from the original providers under their respective data-use and attribution terms.
+
+Images containing one or more expert bounding boxes for pneumonia-like opacities are assigned to the positive class ($y = 1$), whereas images without opacity annotations form the negative class ($y = 0$). Repeated annotation rows belonging to the same radiograph are consolidated into a single per-image box list prior to splitting. NIH metadata is used strictly to verify patient grouping; NIH multi-label disease tags are not used as classification targets.
+
+\subsection{Patient-Disjoint Split and Class Distribution}
+Because RSNA examination identifiers alone do not guarantee unique patients \cite{ref7}, \texttt{prepare\_data.py} maps each radiograph to its original NIH patient identifier before splitting. All images belonging to the same patient are assigned to the same partition using split seed 42, targeting an 80\% / 10\% / 10\% patient-level split. Table~\ref{tab:dataset_splits} summarizes the final dataset counts across all splits.
+
+\begin{table*}[t]
+\centering
+\setlength{\tabcolsep}{3.5pt}
+\caption{Patient-Disjoint RSNA Stage 2 Dataset Split Statistics (Split Seed 42)}
+\label{tab:dataset_splits}
+\begin{tabular}{lrrrr}
+\toprule
+Split & Images (\%) & Patients (\%) & Pos. (\%) & Neg. \\
+\midrule
+Training   & 21,456 (80.41\%) & 9,161 (79.99\%) & 4,885 (22.77\%) & 16,571 \\
+Validation & 2,628 (9.85\%)   & 1,145 (10.00\%) & 585 (22.26\%)   & 2,043 \\
+Test       & 2,600 (9.74\%)   & 1,146 (10.01\%) & 542 (20.85\%)   & 2,058 \\
+\midrule
+Total      & 26,684 (100\%)   & 11,452 (100\%)  & 6,012 (22.53\%) & 20,672 \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+The finalized dataset contains 26,684 radiographs from 11,452 distinct patients, with 6,012 positive cases (22.53\%) and 20,672 negative cases (77.47\%). Patient overlap across the training, validation, and test partitions is strictly zero. To guarantee identical splits across all experimental arms and evaluations, SHA-256 checksums of the split manifests are stored in \texttt{evidence/split\_hashes.csv} and automatically verified before evaluation.
+
+\subsection{Deterministic Preprocessing}
+All radiographs are read from DICOM format (\texttt{stage\_2\_train\_images/*.dcm}) using pydicom. The loader checks that each image is grayscale with unsigned 8-bit pixel values. Pixel intensities are divided by 255, and images with MONOCHROME1 photometric interpretation are inverted. Each image is then resized to $320 \times 320$ pixels using bilinear interpolation with antialiasing. Ground-truth bounding boxes are converted from the original $(x,y,w,h)$ format to corner coordinates and normalized by the original image width and height. They are represented in normalized $[x_{\min}, y_{\min}, x_{\max}, y_{\max}] \in [0, 1]^4$ format, with empty $[0, 4]$ tensors used for negative images. Grayscale pixel intensities are replicated across three channels and normalized using ImageNet channel means ($[0.485, 0.456, 0.406]$) and standard deviations ($[0.229, 0.224, 0.225]$) to match the pretrained DenseNet-121 backbone. No additional geometric image augmentation (such as random cropping, flipping, or rotation) is applied during primary experiments so that controlled training-box perturbations remain isolated from image-space changes.
+
+\section{Experimental Setup}
+
+\subsection{Training Protocol and Hyperparameters}
+All experimental arms share the same ImageNet-pretrained DenseNet-121 backbone, data split, preprocessing pipeline, and optimization schedule so that observed differences isolate the spatial guidance objective. Models are trained with the Adam optimizer \cite{ref14} at a learning rate of $10^{-4}$ and batch size 16 using automatic mixed precision (FP16). Table~\ref{tab:exp_setup} summarizes the finalized configuration.
+
+Although Phase~I initially planned a maximum of 20 training epochs with early stopping patience of 5 epochs, the Phase~II experimental protocol froze a uniform budget of 5 maximum epochs across all methods to execute all 42 formal runs consistently within available compute. For every run, the checkpoint achieving the highest validation AUROC is saved and used for held-out test evaluation. Across the 39 primary runs, the best validation checkpoint occurred at epoch 2 in 3 runs, epoch 3 in 8 runs, epoch 4 in 26 runs, and epoch 5 in 2 runs. Because training was capped at 5 epochs, full convergence beyond 5 epochs is not assumed.
+
+\begin{table}[t]
+\centering
+\caption{Summary of Finalized Phase II Experimental Configuration}
+\label{tab:exp_setup}
+\begin{tabularx}{\columnwidth}{@{}lX@{}}
+\toprule
+Setting & Value \\
+\midrule
+Backbone & ImageNet-pretrained DenseNet-121 \\
+Input resolution & $320 \times 320 \times 3$ (ImageNet normalized) \\
+Activation grid $\Omega$ & $10 \times 10$ spatial softmax ($\tau = 1.0$) \\
+Optimizer & Adam, learning rate $10^{-4}$ \\
+Batch size & 16 (FP16 mixed precision) \\
+Epoch budget & 5 epochs (best val AUROC checkpoint) \\
+Distance margin $\rho$ & $0.05$ (normalized coordinates) \\
+Selected loss weight $\lambda$ & $1.0$ (selected from $\{0.1, 1.0\}$) \\
+Random seeds & 42, 43, 44 (3 seeds per setting) \\
+Total formal runs & 42 (39 primary + 3 extra $\lambda$ runs) \\
+Hardware & NVIDIA GeForce RTX 5060 (Windows) \\
+Software & Python 3.12.10, PyTorch 2.12.1+cu130 \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Loss Weight Selection and Run Design}
+For each guided method (\texttt{binary}, \texttt{fixed\_padding}, and \texttt{distance\_weighted}), the spatial loss weight $\lambda \in \{0.1, 1.0\}$ was selected using validation AUROC under unchanged training boxes with random seed 42, without consulting test labels. This selection yielded $\lambda = 1.0$ for all three guided arms, which was then held fixed across all perturbation conditions and seeds.
+
+The primary experiment spans three random seeds (42, 43, and 44) and four controlled training-box conditions: unchanged boxes, random horizontal and vertical translation up to 10\% of box width and height, centered shrinking by 20\%, and centered enlargement by 20\%, with all transformed coordinates clipped to $[0, 1]$. Because \texttt{cls\_only} does not depend on bounding boxes, its three seed runs are trained once and reused across all four annotation conditions. Combining 3 \texttt{cls\_only} runs with 36 guided runs ($3 \text{ methods} \times 4 \text{ conditions} \times 3 \text{ seeds}$) produces 39 primary runs, plus 3 additional $\lambda = 0.1$ selection runs, for 42 formal runs in total.
+
+\subsection{Evaluation Metrics and Software Environment}
+Classification and localization are evaluated separately on the held-out test split using unchanged ground-truth annotations. Classification performance is measured by AUROC and F1-score, where the F1 probability threshold is chosen on the validation split over candidate values from $0.05$ to $0.95$ in steps of $0.01$ and frozen for testing. Localization alignment is measured across all 542 annotated positive test radiographs using mean IoU and pointing-game hit rate. Each $10 \times 10$ softmax activation map is bilinearly upsampled to $320 \times 320$ and divided by its peak value; the binarization threshold is chosen from $\{0.1, 0.2, \dots, 0.9\}$ to maximize mean IoU on the 585 annotated positive validation radiographs and then applied unchanged to the test set. Results are reported as mean and sample standard deviation across the three seeds, together with paired per-seed differences relative to each method's unchanged condition.
+
+All experiments were executed on Windows using an NVIDIA GeForce RTX 5060 GPU, Python 3.12.10, PyTorch 2.12.1+cu130, Torchvision 0.27.1+cu130 (CUDA 13.0 build), NumPy, scikit-learn, and Matplotlib, with exact package versions recorded in \texttt{requirements.txt}.
+
+\section{Implementation Details}
+
+\subsection{Core Modules and Shared Tensor Interface}
+To allow independent development and testing before full-scale GPU training, all modules adhere to a shared tensor interface: preprocessed image batches of shape $[B, 3, 320, 320]$, binary classification logits and labels of shape $[B]$, spatial softmax activation maps of shape $[B, 10, 10]$, and per-image normalized bounding-box lists where each entry has shape $[M_i, 4]$ in $[x_{\min}, y_{\min}, x_{\max}, y_{\max}]$ order (with empty $[0, 4]$ tensors for negative images).
+
+\begin{itemize}
+    \item \textit{Bounding-Box Perturbations (\texttt{perturbations.py}):} Implements \texttt{perturb\_boxes} and dataset-level perturbation utilities for unchanged, translated, shrunk, and enlarged boxes. Coordinates are clamped to $[0, 1]$ while preserving empty $[0, 4]$ tensors for negative cases. During guided training (\texttt{train\_guided.py}), the \texttt{FixedTrainingBoxes} wrapper generates and caches perturbed annotations using deterministic image-specific seeds so that box modifications remain identical across epochs and across guided methods. For each image, a seed is derived from the SHA-256 hash of the training seed and image identifier. This makes the generated perturbation independent of the order in which images are loaded during training. 
+    \item \textit{Spatial Guidance Losses (\texttt{losses.py}):} Implements \texttt{GuidedClassificationLoss} for all four arms. Grid cell centers are mapped to normalized coordinates $((j + 0.5)/W, (i + 0.5)/H)$, where $i$ and $j$ denote the row and column indices, respectively. For \texttt{distance\_weighted}, the exact Euclidean distance from each grid center to the nearest point across all ground-truth boxes of an image is computed and passed into $c_{\rho}(p)$ with $\rho = 0.05$. Images with $y = 0$ or empty boxes are masked out so they incur zero spatial penalty. Both \texttt{perturbations.py} and \texttt{losses.py} were verified with synthetic unit tests before integration.
+    \item \textit{Model and Training Scripts (\texttt{model.py}, \texttt{train.py}, \texttt{train\_guided.py}, \texttt{verify\_training.py}):} \texttt{model.py} extracts the $1024 \times 10 \times 10$ DenseNet-121 feature maps, shares the linear classification head weights between global average pooling and the spatial score map $S(p)$, and applies spatial softmax. Both training scripts use two data-loading workers and shuffle the training set using a seeded random generator, while validation images are loaded without shuffling. Automatic mixed precision is implemented through \texttt{torch.autocast} and \texttt{GradScaler}. During validation, only binary cross-entropy is computed, even for the spatially guided models. \texttt{verify\_training.py} confirms checkpoint completeness and training histories across all 42 formal runs. The verification script also checks that each saved checkpoint corresponds to the epoch with the highest validation AUROC, that model parameters and recorded losses are finite, and that training-box files have identical SHA-256 hashes across guided methods sharing the same condition and seed. All 42 runs passed these checks.
+    \item \textit{Evaluation and Visualization (\texttt{evaluate.py}, \texttt{run\_evaluation.py}, \texttt{aggregate\_results.py}, \texttt{visualize.py}, \texttt{generate\_heatmaps.py}):} \texttt{run\_evaluation.py} verifies split SHA-256 checksums against \texttt{evidence/split\_hashes.csv} before evaluating best checkpoints with \texttt{evaluate.py}. \texttt{visualize.py} and \texttt{aggregate\_results.py} compute multi-seed means, sample standard deviations, paired deltas, CSV and Markdown tables, 300~DPI bar charts, and qualitative grayscale heatmap overlays.
+\end{itemize}
+
+\subsection{Engineering Challenges and Applied Fixes}
+Several practical issues emerged during implementation and integration and were resolved prior to final reporting:
+
+\begin{enumerate}
+    \item \textit{Baseline Reuse in Multi-Condition Plots:} Because \texttt{cls\_only} is trained once per seed under the unchanged condition, an early version of \texttt{visualize.py} filled missing perturbation entries with zero, which would visually exaggerate guided gains. Both \texttt{summarize\_results} and \texttt{plot\_metric\_comparisons} were updated to reuse the \texttt{cls\_only} baseline across all four conditions and to represent any genuinely missing entry as \texttt{NaN} rather than zero.
+    \item \textit{Grayscale Radiograph Display After Normalization:} Rendering ImageNet-normalized three-channel tensors directly distorted contrast and introduced color artifacts in heatmap overlays. We added \texttt{prepare\_display\_grayscale} to reverse ImageNet channel normalization, clip values to $[0, 1]$, and average replicated channels back into a clean grayscale X-ray exported at 300~DPI.
+    \item \textit{Variable Box Counts and Negative Images:} Chest radiographs contain zero, one, or multiple opacity boxes per image. Representing boxes as per-image lists with empty $[0, 4]$ tensors for negative images and computing the minimum distance across each image's box union prevented shape mismatches, invalid gradients, and unintended penalties on negative radiographs.
+    \item \textit{Reproducibility and Compute Scaling Across 42 Runs:} Executing 42 DenseNet-121 training runs on a single RTX 5060 GPU required automatic mixed precision (FP16) and freezing a matched 5-epoch budget. Deterministically caching perturbed training boxes per image and checking split manifest SHA-256 hashes prevented split drift or perturbation mismatch across methods.
+\end{enumerate}
+
+\section{Results}
+
+All quantitative results are reported on the held-out RSNA Stage 2 test set (2,600 radiographs, including 542 annotated positive cases) using unchanged reference bounding boxes and validation-selected thresholds. Because \texttt{cls\_only} does not use bounding boxes during training, its three seed runs (seeds 42, 43, and 44) are reused across all four annotation conditions. Table~\ref{tab:main_results} summarizes mean and sample standard deviation across seeds for every method and condition, and Table~\ref{tab:paired_deltas} reports paired per-seed robustness differences relative to each method's unchanged training condition.
+
+\begin{table*}[t]
+\centering
+\caption{Held-Out Test Classification and Localization Performance Across Methods and Training-Box Perturbations (Mean $\pm$ SD Across Seeds 42, 43, and 44)}
+\label{tab:main_results}
+\begin{tabular}{llcccc}
+\toprule
+Method & Condition & AUROC & F1-Score & Mean IoU & Hit Rate \\
+\midrule
+\texttt{cls\_only}$^{\ast}$ & All conditions & $0.8717 \pm 0.0022$ & $0.6138 \pm 0.0048$ & $0.1745 \pm 0.0539$ & $0.3918 \pm 0.1496$ \\
+\addlinespace
+\texttt{binary} & unchanged & $0.8804 \pm 0.0082$ & $0.6295 \pm 0.0072$ & $0.2579 \pm 0.0118$ & $0.8604 \pm 0.0222$ \\
+\texttt{binary} & translate & $0.8812 \pm 0.0053$ & $0.6326 \pm 0.0097$ & $0.2543 \pm 0.0091$ & $0.8530 \pm 0.0279$ \\
+\texttt{binary} & shrink    & $0.8787 \pm 0.0026$ & $0.6236 \pm 0.0010$ & $0.2568 \pm 0.0006$ & $\mathbf{0.8635 \pm 0.0055}$ \\
+\texttt{binary} & enlarge   & $0.8762 \pm 0.0060$ & $0.6206 \pm 0.0066$ & $0.2451 \pm 0.0114$ & $0.8407 \pm 0.0108$ \\
+\addlinespace
+\texttt{fixed\_padding} & unchanged & $0.8762 \pm 0.0060$ & $0.6206 \pm 0.0066$ & $0.2451 \pm 0.0114$ & $0.8407 \pm 0.0108$ \\
+\texttt{fixed\_padding} & translate & $0.8814 \pm 0.0075$ & $\mathbf{0.6384 \pm 0.0150}$ & $0.2550 \pm 0.0089$ & $0.8549 \pm 0.0255$ \\
+\texttt{fixed\_padding} & shrink    & $\mathbf{0.8818 \pm 0.0059}$ & $0.6268 \pm 0.0057$ & $0.2542 \pm 0.0084$ & $0.8536 \pm 0.0161$ \\
+\texttt{fixed\_padding} & enlarge   & $0.8799 \pm 0.0028$ & $0.6277 \pm 0.0092$ & $0.2581 \pm 0.0018$ & $0.8629 \pm 0.0065$ \\
+\addlinespace
+\texttt{distance\_weighted} & unchanged & $0.8756 \pm 0.0037$ & $0.6217 \pm 0.0094$ & $0.2573 \pm 0.0071$ & $0.8598 \pm 0.0055$ \\
+\texttt{distance\_weighted} & translate & $0.8807 \pm 0.0028$ & $0.6301 \pm 0.0042$ & $0.2536 \pm 0.0056$ & $0.8426 \pm 0.0056$ \\
+\texttt{distance\_weighted} & shrink    & $0.8781 \pm 0.0067$ & $0.6201 \pm 0.0148$ & $\mathbf{0.2583 \pm 0.0128}$ & $0.8549 \pm 0.0204$ \\
+\texttt{distance\_weighted} & enlarge   & $0.8808 \pm 0.0025$ & $0.6298 \pm 0.0126$ & $0.2553 \pm 0.0026$ & $0.8444 \pm 0.0043$ \\
+\bottomrule
+\end{tabular}
+\par\smallskip
+\parbox{\textwidth}{\footnotesize
+$^{\ast}$\texttt{cls\_only} does not use training boxes; its three seed runs are reused across all four conditions. Bold marks the highest mean per column. All metrics are dimensionless and reported on a scale from 0 to 1.}
+\end{table*}
+
+\subsection{Classification Performance}
+Fig.~\ref{fig:cls_results} compares test AUROC and F1-score across all methods and box perturbations. The classification-only baseline achieved a mean AUROC of $0.8717 \pm 0.0022$ and a mean F1-score of $0.6138 \pm 0.0048$. Across all twelve guided method-condition combinations, spatial supervision consistently yielded modest classification improvements over \texttt{cls\_only}, with mean AUROC ranging from $0.8756$ to $0.8818$ ($+0.0039$ to $+0.0101$) and mean F1-score ranging from $0.6201$ to $0.6384$ ($+0.0063$ to $+0.0246$).
+
+Differences among the three guided objectives were small relative to seed-to-seed variance. Under unchanged annotations, \texttt{binary} attained the highest classification means (AUROC $0.8804 \pm 0.0082$, F1 $0.6295 \pm 0.0072$), followed closely by \texttt{fixed\_padding} ($0.8762$, $0.6206$) and \texttt{distance\_weighted} ($0.8756$, $0.6217$). Across perturbed training boxes, \texttt{fixed\_padding} recorded the highest overall AUROC under shrinking ($0.8818 \pm 0.0059$) and the highest overall F1-score under translation ($0.6384 \pm 0.0150$), whereas \texttt{distance\_weighted} reached the highest classification scores under enlargement (AUROC $0.8808 \pm 0.0025$, F1 $0.6298 \pm 0.0126$). Within any given perturbation condition, the spread between the best and worst guided method never exceeded $0.0048$ in AUROC or $0.0092$ in F1-score.
+
+\begin{figure*}[t]
+    \centering
+    \begin{minipage}{0.48\textwidth}
+        \centering
+        \includegraphics[width=\linewidth]{compare_auroc.png}
+    \end{minipage}\hfill
+    \begin{minipage}{0.48\textwidth}
+        \centering
+        \includegraphics[width=\linewidth]{compare_f1.png}
+    \end{minipage}
+    \caption{Held-out test classification performance across training-box perturbation conditions: (left) AUROC and (right) F1-score. Error bars show sample standard deviation across seeds 42, 43, and 44, with \texttt{cls\_only} baseline runs reused across conditions.}
+    \label{fig:cls_results}
+\end{figure*}
+
+\subsection{Localization Alignment}
+Fig.~\ref{fig:loc_results} presents test mean IoU and pointing-game hit rate across all 542 annotated positive test radiographs. In contrast to the small gains in classification, spatial guidance produced substantial improvements in localization alignment and sharply reduced variance across seeds. The unguided \texttt{cls\_only} baseline achieved a mean IoU of $0.1745 \pm 0.0539$ and a pointing-game hit rate of $0.3918 \pm 0.1496$, with wide seed-to-seed swings (seed 42: IoU $0.2261$, hit rate $0.5369$; seed 43: IoU $0.1186$, hit rate $0.2380$; seed 44: IoU $0.1788$, hit rate $0.4004$).
+
+All three spatially guided arms raised mean IoU to $0.2451$--$0.2583$ ($+0.0706$ to $+0.0838$ over \texttt{cls\_only}) and more than doubled pointing-game hit rate to $0.8407$--$0.8635$ ($+0.4490$ to $+0.4717$ over \texttt{cls\_only}), while lowering standard deviations to at most $0.0128$ for IoU and $0.0279$ for hit rate. Validation IoU threshold selection chose $0.1$ in all 39 primary runs. Comparing guided methods directly, \texttt{distance\_weighted} attained the highest mean IoU under shrunk boxes ($0.2583 \pm 0.0128$) and remained tight across conditions ($0.2536$ to $0.2583$), while \texttt{binary} reached the highest pointing-game hit rate under shrunk boxes ($0.8635 \pm 0.0055$) and \texttt{fixed\_padding} led both localization metrics under enlarged boxes (IoU $0.2581 \pm 0.0018$, hit rate $0.8629 \pm 0.0065$).
+
+\begin{figure*}[t]
+    \centering
+    \begin{minipage}{0.48\textwidth}
+        \centering
+        \includegraphics[width=\linewidth]{compare_mean_iou.png}
+    \end{minipage}\hfill
+    \begin{minipage}{0.48\textwidth}
+        \centering
+        \includegraphics[width=\linewidth]{compare_hit_rate.png}
+    \end{minipage}
+    \caption{Held-out test localization alignment across all 542 annotated positive test radiographs: (left) mean IoU using validation-selected heatmap thresholds and (right) pointing-game hit rate. Error bars show sample standard deviation across seeds 42, 43, and 44.}
+    \label{fig:loc_results}
+\end{figure*}
+
+\subsection{Robustness Under Training-Box Perturbations}
+Table~\ref{tab:paired_deltas} reports paired per-seed changes ($\Delta$) relative to each method's unchanged box run. None of the guided methods suffered severe degradation under 10\% random translation, 20\% shrinking, or 20\% enlargement. For \texttt{binary}, box enlargement produced the largest consistent drop across metrics ($\Delta\text{AUROC} = -0.0042$, $\Delta\text{F1} = -0.0088$, $\Delta\text{IoU} = -0.0128$, $\Delta\text{Hit} = -0.0197$). As expected from their identical geometry, \texttt{binary} under 20\% enlargement and \texttt{fixed\_padding} under unchanged boxes produced identical test metrics across all three seeds (AUROC $0.8762$, F1 $0.6206$, IoU $0.2451$, hit rate $0.8407$), serving as an internal implementation check.
+
+Because \texttt{fixed\_padding} began from this lower unchanged baseline, its mean paired deltas under translation, shrinking, and enlargement were positive across all four metrics. For \texttt{distance\_weighted}, perturbations produced small positive paired AUROC changes ($+0.0025$ to $+0.0052$) and nearly stable mean IoU ($-0.0038$ to $+0.0010$), alongside modest decreases in pointing-game hit rate under translation ($-0.0172 \pm 0.0111$) and enlargement ($-0.0154 \pm 0.0028$). Across all comparisons, however, paired standard deviations were comparable to or larger than most mean differences, indicating that no single guided objective consistently dominated the others under these perturbation levels.
+
+\begin{table*}[t]
+\centering
+\caption{Paired Per-Seed Robustness Differences ($\Delta$ Relative to Unchanged Condition, Mean $\pm$ SD Across Seeds 42, 43, and 44)}
+\label{tab:paired_deltas}
+\begin{tabular}{llcccc}
+\toprule
+Method & Condition & $\Delta$AUROC & $\Delta$F1-Score & $\Delta$Mean IoU & $\Delta$Hit Rate \\
+\midrule
+\texttt{binary} & translate & $+0.0008 \pm 0.0091$ & $+0.0031 \pm 0.0106$ & $-0.0036 \pm 0.0138$ & $-0.0074 \pm 0.0342$ \\
+\texttt{binary} & shrink    & $-0.0017 \pm 0.0069$ & $-0.0059 \pm 0.0082$ & $-0.0011 \pm 0.0123$ & $+0.0031 \pm 0.0252$ \\
+\texttt{binary} & enlarge   & $-0.0042 \pm 0.0117$ & $-0.0088 \pm 0.0122$ & $-0.0128 \pm 0.0232$ & $-0.0197 \pm 0.0267$ \\
+\addlinespace
+\texttt{fixed\_padding} & translate & $+0.0053 \pm 0.0053$ & $+0.0178 \pm 0.0214$ & $+0.0099 \pm 0.0181$ & $+0.0141 \pm 0.0220$ \\
+\texttt{fixed\_padding} & shrink    & $+0.0056 \pm 0.0052$ & $+0.0061 \pm 0.0122$ & $+0.0091 \pm 0.0110$ & $+0.0129 \pm 0.0080$ \\
+\texttt{fixed\_padding} & enlarge   & $+0.0038 \pm 0.0039$ & $+0.0071 \pm 0.0095$ & $+0.0130 \pm 0.0128$ & $+0.0221 \pm 0.0139$ \\
+\addlinespace
+\texttt{distance\_weighted} & translate & $+0.0051 \pm 0.0042$ & $+0.0084 \pm 0.0127$ & $-0.0038 \pm 0.0114$ & $-0.0172 \pm 0.0111$ \\
+\texttt{distance\_weighted} & shrink    & $+0.0025 \pm 0.0030$ & $-0.0016 \pm 0.0054$ & $+0.0010 \pm 0.0198$ & $-0.0049 \pm 0.0259$ \\
+\texttt{distance\_weighted} & enlarge   & $+0.0052 \pm 0.0026$ & $+0.0082 \pm 0.0080$ & $-0.0021 \pm 0.0065$ & $-0.0154 \pm 0.0028$ \\
+\bottomrule
+\end{tabular}
+\par\smallskip
+\parbox{\textwidth}{\footnotesize All differences are dimensionless absolute changes in metric values, not percentage changes.}
+\end{table*}
+
+\subsection{Qualitative Heatmap Analysis}
+
+Two annotated positive test radiographs were selected
+deterministically by image identifier, one containing a
+single bounding box and the other containing two boxes.
+Heatmaps were generated using seed 42 under unchanged
+and translated training annotations. Fig.~\ref{fig:heatmaps}
+compares the classification-only baseline with the proposed
+distance-weighted method under these conditions.
+\begin{figure*}[t]
+    \centering
+
+    \includegraphics[width=0.48\textwidth]{single_box_cls_only_unchanged.png}
+    \hfill
+    \includegraphics[width=0.48\textwidth]{multiple_boxes_cls_only_unchanged.png}
+
+    \medskip
+
+    \includegraphics[width=0.48\textwidth]{single_box_distance_weighted_unchanged.png}
+    \hfill
+    \includegraphics[width=0.48\textwidth]{multiple_boxes_distance_weighted_unchanged.png}
+
+    \medskip
+
+    \includegraphics[width=0.48\textwidth]{single_box_distance_weighted_translate.png}
+    \hfill
+    \includegraphics[width=0.48\textwidth]{multiple_boxes_distance_weighted_translate.png}
+
+    \caption{Qualitative activation maps for two positive
+    test radiographs using seed 42. The left column contains
+    a single annotated region, while the right column
+    contains two annotated regions. Rows show the
+    classification-only baseline, distance-weighted guidance
+    with unchanged boxes, and distance-weighted guidance
+    with translated training boxes, respectively.
+    Green rectangles indicate the original test annotations.
+    Each activation map is independently normalized.}
+    \label{fig:heatmaps}
+\end{figure*}
+
+For the single-box example, the strongest activation lies inside the annotated region for all three displayed models. In the multiple-box example, the classification-only model concentrates its activation within one of the two boxes, while distance-weighted guidance concentrates activation within the other. The proposed method retains its strongest activation inside an annotated region after translation of the training boxes, but does not cover both annotated regions.
+
+These examples illustrate why a successful pointing-game hit does not necessarily correspond to high IoU. They are qualitative observations from two test images and do not establish the superiority of one guidance method over another.
+\section{Discussion}
+
+\subsection{Classification vs.\ Localization Trade-Offs}
+The central empirical finding of this study is the strong contrast between classification and localization gains under spatial supervision. On the held-out RSNA test set, adding spatial guidance improved classification only modestly over the unguided \texttt{cls\_only} baseline (AUROC gains of $+0.0039$ to $+0.0101$ and F1 gains of $+0.0063$ to $+0.0246$), yet it more than doubled pointing-game hit rate (from $0.3918$ to $0.8407$--$0.8635$) and raised mean IoU by $+0.0706$ to $+0.0838$. Equally important, spatial supervision sharply reduced seed-to-seed localization instability: whereas \texttt{cls\_only} hit rates varied widely across random seeds ($0.2380$ to $0.5369$, SD $0.1496$), all guided models remained stable (SD $\le 0.0279$).
+
+This behavior aligns with prior saliency evaluations showing that high image-level discrimination does not imply localized model focus \cite{ref2}, \cite{ref3}. With binary cross-entropy alone, DenseNet-121 achieved an AUROC of $0.8717$ despite relatively low agreement between its activation maps and the annotated regions. Spatial regularization improved this agreement while preserving classification performance.
+
+\subsection{Why Differences Among Guided Objectives Remained Small}
+Contrary to our initial hypothesis, the proposed \texttt{distance\_weighted} penalty did not consistently outperform \texttt{binary} or \texttt{fixed\_padding} across perturbation conditions. Although \texttt{distance\_weighted} achieved the highest mean IoU under shrunk boxes ($0.2583 \pm 0.0128$) and the highest classification scores under enlarged boxes (AUROC $0.8808$, F1 $0.6298$), the spread across the three guided arms in any condition was at most $0.0048$ in AUROC, $0.0092$ in F1, $0.0130$ in mean IoU, and $0.0221$ in hit rate, with substantial overlap across the three seeds.
+
+Three factors may help explain these small differences:
+\begin{enumerate}
+    \item \textit{Coarse feature-grid resolution:} At $320 \times 320$ input resolution, DenseNet-121 produces a $10 \times 10$ spatial grid $\Omega$, so each cell spans $0.10$ of the normalized image width and height. Because the distance margin $\rho = 0.05$ is half the width of one grid cell, and 10\% translation or 20\% box resizing often shifts small or medium box edges by less than a single cell, spatial quantization may reduce the practical difference between a hard boundary (\texttt{binary}), a 10\% padded boundary (\texttt{fixed\_padding}), and a continuous penalty (\texttt{distance\_weighted}).
+    \item \textit{Moderate perturbation scale:} None of the guided arms collapsed under the tested perturbations, suggesting that DenseNet-121 coupled with image-level classification loss already absorbs modest box displacements without severe degradation.
+    \item \textit{Geometric equivalence of padding and enlargement:} As confirmed by identical three-seed metrics for \texttt{binary} under 20\% enlargement and \texttt{fixed\_padding} under unchanged boxes (AUROC $0.8762$, F1 $0.6206$, IoU $0.2451$, hit rate $0.8407$), fixed padding shifts the unchanged starting point slightly downward. As a result, the positive mean paired deltas of \texttt{fixed\_padding} in Table~\ref{tab:paired_deltas} partly reflect its lower unchanged baseline rather than strictly superior absolute performance.
+\end{enumerate}
+
+\subsection{Model Behavior and Metric Interpretation}
+Across all 39 primary runs, validation-based localization tuning consistently selected the lowest candidate heatmap threshold ($0.1$), yet mean test IoU plateaued near $0.25$ even when pointing-game hit rate exceeded $0.85$. The qualitative examples in Fig.~\ref{fig:heatmaps} show that activation peaks can fall inside an annotated box without covering its full extent. This helps explain why a high pointing-game hit rate can coexist with a relatively low mean IoU. The lowest evaluated threshold gave the highest mean validation IoU in all 39 runs. Thresholds below $0.1$ were not evaluated, so a better threshold may exist outside the tested range. Consistent with prior literature \cite{ref2}, \cite{ref4}, \cite{ref7}, these scores measure alignment with approximate expert boxes and do not establish causal explanation faithfulness or clinical diagnostic readiness.
+
+\subsection{Limitations}
+Several constraints bound the interpretation of these results:
+\begin{itemize}
+    \item \textit{Training budget:} To execute all 42 formal runs consistently on a single GPU, training was capped at 5 epochs rather than the 20 epochs originally planned in Phase~I. Although 26 of 39 primary runs reached their highest validation AUROC at epoch 4 and only 2 at epoch 5, behavior under longer training schedules was not tested.
+    \item \textit{Single backbone, dataset, and hyperparameter setting:} Experiments were restricted to DenseNet-121 on RSNA Stage 2 radiographs, with fixed $\tau = 1.0$, $\rho = 0.05$, and three random seeds. Larger seed counts or tuning $\rho$ and $\tau$ could reveal subtler differences between continuous and hard penalties.
+    \item \textit{Synthetic perturbations:} Controlled box translation, shrinking, and enlargement serve as reproducible stress tests and do not claim to mirror the empirical distribution of inter-radiologist annotation disagreement \cite{ref7}.
+    \item \textit{Clinical scope:} RSNA annotations mark pneumonia-like radiographic opacities rather than confirmed clinical pneumonia diagnoses \cite{ref7}. Qualitative heatmap overlays remain diagnostic visual checks rather than proof of trustworthy clinical reasoning.
+    \item \textit{Statistical uncertainty:} Results are reported using three random seeds. No formal statistical significance tests were conducted, so small differences between the guided methods should be interpreted descriptively. 
+    \item \textit{Reproducibility:} The experimental pipeline, configurations, and results were verified in the original development environment. Independent reproduction on another machine has not been tested.
+\end{itemize}
+
+\section{Conclusion and Future Work}
+
+\subsection{Summary of Phase II Achievements}
+In Phase~II, we implemented and evaluated flexible region guidance for DenseNet-121 on a patient-disjoint RSNA dataset split containing 26,684 images from 11,452 patients. The experiments comprised 42 training runs, including 39 primary runs and three $\lambda$-selection runs.
+
+All spatially guided methods achieved higher mean test scores than the classification-only baseline, with modest classification gains and larger localization gains. However, the proposed distance-weighted penalty did not consistently outperform binary-membership or fixed-padding guidance under the tested 5-epoch budget and $10 \times 10$ feature-grid resolution.
+
+\subsection{Scope Remaining Incomplete and Future Work}
+Several extensions remain outside the completed Phase~II scope and motivate future investigation:
+\begin{enumerate}
+    \item \textit{Extended training and hyperparameter sensitivity:} Re-running the protocol up to 20 epochs with early stopping, sweeping the distance margin $\rho$ and softmax temperature $\tau$, and expanding beyond three seeds to test whether small inter-method differences become statistically distinct.
+    \item \textit{Higher-resolution spatial supervision:} Evaluating backbones or multi-scale feature heads that yield finer spatial grids than $10 \times 10$, where continuous distance decay near box boundaries is less affected by cell quantization.
+    \item \textit{Stronger and clinically derived perturbations:} Testing larger box displacements, partial box dropout, and multi-reader annotation disagreement (such as REFLACX \cite{ref4}) alongside external chest radiograph datasets to assess cross-dataset generalization.
+    \item \textit{Faithfulness and human-centered evaluation:} Complementing box-overlap metrics with perturbation-based faithfulness checks and clinician review before drawing conclusions about clinical utility.
+\end{enumerate}
+
+\bibliographystyle{IEEEtran}
+\bibliography{references}
+
+\end{document}
